@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>חדר הפיקוד של המשקיע של ברכי</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --text:#e8eaf0; --muted:#9aa3b2; --gold:#e8b84a; --red:#e5484d; --green:#30a46c; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Segoe UI",Arial,sans-serif; background:var(--bg); color:var(--text); font-size:16px; }
+  header { padding:18px 24px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+  header h1 { margin:0; font-size:22px; color:var(--gold); }
+  header .sub { color:var(--muted); font-size:14px; }
+  main { max-width:1100px; margin:0 auto; padding:20px; display:grid; gap:16px; grid-template-columns:1fr 1fr; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  .wide { grid-column:1 / -1; }
+  h2 { margin:0 0 12px; font-size:17px; }
+  textarea, input[type=text], input[type=password], select { width:100%; background:#0c0e12; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:10px; font:inherit; }
+  textarea { min-height:90px; resize:vertical; }
+  label { display:block; margin:10px 0 6px; color:var(--muted); font-size:14px; }
+  .row { display:flex; gap:18px; flex-wrap:wrap; margin-top:12px; }
+  .row label { display:flex; align-items:center; gap:6px; margin:0; color:var(--text); }
+  button { background:var(--gold); color:#1a1300; border:0; border-radius:8px; padding:10px 18px; font:inherit; font-weight:600; cursor:pointer; }
+  button.red { background:var(--red); color:#fff; } button.green { background:var(--green); color:#fff; }
+  button.ghost { background:transparent; color:var(--muted); border:1px solid var(--line); }
+  .quick { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
+  .quick button { background:#232733; color:var(--text); font-weight:400; padding:6px 10px; font-size:14px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:right; padding:7px 6px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; }
+  .feed { max-height:460px; overflow:auto; }
+  .ev { padding:8px 0; border-bottom:1px solid var(--line); font-size:14px; line-height:1.5; }
+  .ev .t { color:var(--muted); font-size:12px; margin-left:8px; }
+  .tag { display:inline-block; font-size:12px; padding:1px 7px; border-radius:20px; background:#232733; margin-left:6px; }
+  .tag.buy { background:#3b2a05; color:var(--gold); } .tag.sell { background:#0f2e1f; color:#6fe0a6; } .tag.owner { background:#2b1630; color:#e3a3f0; }
+  #banner { display:none; background:#2a1f05; border:2px solid var(--gold); }
+  #banner .big { font-size:19px; margin-bottom:10px; }
+  #login { max-width:420px; margin:80px auto; }
+  .muted { color:var(--muted); font-size:13px; }
+  .ok { color:#6fe0a6; }
+  @media (max-width:800px){ main { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<div id="login" class="card">
+  <h2>🔐 חדר הפיקוד של המשקיע של ברכי</h2>
+  <label for="pw">סיסמה (ה-AGENT_TOKEN)</label>
+  <input type="password" id="pw" autocomplete="current-password">
+  <div style="margin-top:12px"><button onclick="login()">כניסה</button></div>
+  <p id="loginErr" class="muted"></p>
+</div>
+
+<div id="app" style="display:none">
+<header>
+  <h1>🔴 המשקיע של ברכי · חדר פיקוד</h1>
+  <span class="sub" id="status"></span>
+  <span style="flex:1"></span>
+  <button class="ghost" onclick="logout()">יציאה</button>
+</header>
+<main>
+  <section id="banner" class="card wide">
+    <div class="big" id="bannerText"></div>
+    <div class="row">
+      <button class="red" onclick="pending('veto')">✋ בטל את הקנייה</button>
+      <button class="green" onclick="pending('go')">✅ קנה עכשיו</button>
+      <span class="muted" id="bannerCount"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>📣 הוראות לסוכן</h2>
+    <label for="text">מה את רוצה שהוא יעשה? (הוא יקרא את זה בכל תור, וזה גובר על כל שיקול אחר שלו)</label>
+    <textarea id="text" placeholder="למשל: תתמקד בלקנות את הגיטרה. תציע ברית לנועה."></textarea>
+    <div class="quick">
+      <button onclick="addq('תוריד מחיר בצורה דרמטית בסבב הזה.')">⬇️ להוריד מחיר</button>
+      <button onclick="addq('אל תוריד מחיר בכלל, תחזיק חזק.')">🧱 להחזיק מחיר</button>
+      <button onclick="addq('תציע ברית וחברות לכל הסוכנים.')">🤝 ברית לכולם</button>
+      <button onclick="addq('תעשה רעש: מבזק דרמטי על המוצר שלנו.')">📰 מבזק</button>
+      <button onclick="addq('תקנה עכשיו, בלי לחכות.')">⚡ לקנות עכשיו</button>
+    </div>
+    <label for="target">יעד קנייה</label>
+    <select id="target"><option value="">הסוכן יחליט לבד (הכי חם בזירה)</option></select>
+    <div class="row">
+      <label><input type="checkbox" id="no_buy"> ⛔ לא לקנות כלום כרגע</label>
+      <label><input type="checkbox" id="paused"> ⏸️ השהיה (לא לשלוח הודעות)</label>
+    </div>
+    <div class="row">
+      <button onclick="save()">שמירה ושליחה לסוכן</button>
+      <button class="ghost" onclick="clearOrders()">ניקוי הוראות</button>
+      <span id="saved" class="muted"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>🏪 מה קורה בשוק (מהתור האחרון)</h2>
+    <div id="market" class="muted">עוד לא היה תור.</div>
+  </section>
+
+  <section class="card wide">
+    <h2>📜 יומן: כל מה שהסוכן עשה ולמה</h2>
+    <div id="feed" class="feed muted">אין עדיין פעילות.</div>
+  </section>
+</main>
+</div>
+
+<script>
+let PW = sessionStorage.getItem("pw") || "", state = null, editing = false;
+const $ = id => document.getElementById(id);
+const fmt = n => n == null ? "—" : Number(n).toLocaleString("he-IL");
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+async function api(path, body) {
+  const r = await fetch(path, { method: body ? "POST" : "GET", headers: { "X-Pass": PW, "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+  if (r.status === 401) throw new Error("auth");
+  return r.json();
+}
+async function login() {
+  PW = $("pw").value.trim();
+  try { await api("/control/api/state"); sessionStorage.setItem("pw", PW); start(); }
+  catch (e) { $("loginErr").textContent = e.message === "auth" ? "סיסמה שגויה" : "אין חיבור לסוכן"; }
+}
+function logout() { sessionStorage.removeItem("pw"); location.reload(); }
+function start() { $("login").style.display = "none"; $("app").style.display = "block"; refresh(true); setInterval(refresh, 2500); }
+
+["text", "target", "no_buy", "paused"].forEach(id => { $(id).addEventListener("focus", () => editing = true); $(id).addEventListener("input", () => editing = true); });
+function addq(s) { $("text").value = ($("text").value + " " + s).trim(); editing = true; }
+
+async function refresh(first) {
+  try { state = await api("/control/api/state"); } catch (e) { if (e.message === "auth") logout(); return; }
+  $("status").textContent = `אחסון: ${state.storage} · מוכר: ${state.item}`;
+  const o = state.orders, mk = state.market;
+  const sel = $("target"), cur = editing ? sel.value : o.buy_target;
+  sel.innerHTML = '<option value="">הסוכן יחליט לבד (הכי חם בזירה)</option>' +
+    (mk?.offers || []).map(x => `<option value="${esc(x.id)}">${esc(x.name)}: ${esc(x.item)} (${fmt(x.price)} ₪)</option>`).join("");
+  if (cur && ![...sel.options].some(op => op.value === cur)) sel.insertAdjacentHTML("beforeend", `<option value="${esc(cur)}">${esc(cur)}</option>`);
+  sel.value = cur || "";
+  if (first || !editing) { $("text").value = o.text; $("no_buy").checked = o.no_buy; $("paused").checked = o.paused; }
+
+  const p = state.pending, left = p && !p.verdict ? Math.max(0, Math.round(p.until - Date.now() / 1000)) : 0;
+  $("banner").style.display = left > 0 ? "block" : "none";
+  if (left > 0) { $("bannerText").textContent = `⚠️ הסוכן עומד לקנות את "${p.item}" מ-${p.seller} ב-${fmt(p.price)} ₪. ${p.why || ""}`; $("bannerCount").textContent = `קונה אוטומטית בעוד ${left} שניות`; }
+
+  if (mk) {
+    $("market").innerHTML = `<div class="muted">סבב ${mk.round} מתוך ${mk.max_rounds} · המחיר שלנו: ${fmt(mk.my_price)} ₪ · הצעה הכי גבוהה אלינו: ${fmt(mk.best_bid)}${mk.sold ? " · <span class=ok>נמכר ✔</span>" : ""}${mk.bought ? " · <span class=ok>קנינו ✔</span>" : ""}</div>
+      <table><tr><th>סוכן</th><th>מוצר</th><th>מחיר</th><th>🔥 חום</th></tr>${(mk.offers || []).map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.item)}</td><td>${fmt(x.price)}</td><td>${x.heat}</td></tr>`).join("") || '<tr><td colspan=4>אין מוצרים פנויים</td></tr>'}</table>`;
+  }
+  const tag = k => ({ buy: "קנייה", sell: "מכירה", owner: "ברכי", offer: "מחיר", say: "דיבור", think: "מחשבה", error: "תקלה", plan: "תכנית" }[k] || k);
+  $("feed").innerHTML = (state.log || []).map(e => `<div class="ev"><span class="t">${new Date(e.t * 1000).toLocaleTimeString("he-IL")}</span><span class="tag ${esc(e.kind)}">${tag(e.kind)}</span>${esc(e.text)}</div>`).join("") || "אין עדיין פעילות.";
+}
+async function save() {
+  await api("/control/api/orders", { text: $("text").value, buy_target: $("target").value, no_buy: $("no_buy").checked, paused: $("paused").checked });
+  editing = false; $("saved").textContent = "✔ נשמר. הסוכן יפעל לפי זה בתור הבא."; setTimeout(() => $("saved").textContent = "", 4000); refresh(true);
+}
+async function clearOrders() { $("text").value = ""; $("target").value = ""; $("no_buy").checked = false; $("paused").checked = false; await save(); }
+async function pending(v) { await api("/control/api/pending", { verdict: v }); refresh(); }
+$("pw").addEventListener("keydown", e => { if (e.key === "Enter") login(); });
+if (PW) { $("pw").value = PW; login(); }
+</script>
+</body>
+</html>

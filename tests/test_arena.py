@@ -143,14 +143,34 @@ def test_agent_checks_who_is_calling():
     card = agent.get("/.well-known/agent-card.json").json(); assert card["url"] == "http://testserver/a2a"
 
 def test_llm_brain_and_its_fallback(monkeypatch):
+    """The brain of "המשקיע של ברכי": LLM moves pass through guard rails; the fallback still trades."""
     import brain
     monkeypatch.setattr(brain, "ask_llm", lambda s, u: [{"type": "say", "text": "hi"}, "junk"])
-    assert brain.decide(market()) == [{"type": "say", "text": "hi"}]
+    mv = brain.decide(market())
+    assert mv[0] == {"type": "offer", "price": 900, "text": mv[0]["text"]} and {"type": "say", "text": "hi"} in mv    # first offer opens at start_price
     monkeypatch.setattr(brain, "ask_llm", lambda s, u: {"accept": True, "text": "ok"})
     assert brain.answer(market({"price": 900}), {"name": "x"}, 550) == (True, "ok") and brain.answer(market({"price": 900}), {"name": "x"}, 400)[0] is False
     def boom(s, u): raise TimeoutError
     monkeypatch.setattr(brain, "ask_llm", boom)
     assert brain.decide(market(rnd=1))[0]["price"] == 900 and brain.answer(market({"price": 900}), {"name": "x"}, 550)[0] is False
+    assert brain.answer(market({"price": 900}, rnd=8), {"name": "x"}, 550)[0] is True                              # late: better sold
+
+def test_brain_guard_rails(monkeypatch):
+    import brain
+    seller = {"item": "lamp", "price": 300, "first_price": 300, "best_bid": {"by": "a3", "price": 350}}
+    evil = [{"type": "offer", "price": 1, "text": "x"}, {"type": "buy", "to": "a2", "price": 10**12, "text": "y"}, {"type": "buy", "to": "zz", "price": 5},
+            *[{"type": "say", "text": f"s{i}"} for i in range(5)]]
+    monkeypatch.setattr(brain, "ask_llm", lambda s, u: {"moves": evil, "thinking": "t"})
+    mv = brain.decide(market({"item": "bike", "price": 900, "first_price": 900, "price_round": 1}, [seller], rnd=3))
+    offer, buy = mv[0], mv[1]
+    assert offer["price"] >= CFG["min_price"] and buy["to"] == "a2" and buy["price"] == CFG["buy_max_price"] and len(mv) == 4
+    monkeypatch.setattr(brain, "ask_llm", lambda s, u: {"moves": []})
+    mv = brain.decide(market({"item": "bike", "price": 900, "first_price": 900, "price_round": 2}, [seller], rnd=2))
+    assert [x for x in mv if x["type"] == "buy"][0]["price"] > 350                       # outbids the best bid on the hottest item
+    brain.control.put("orders", {"no_buy": True}); assert not [x for x in brain.decide(market({"item": "bike", "price": 900}, [seller])) if x["type"] == "buy"]
+    brain.control.put("orders", {"paused": True}); assert brain.decide(market({"item": "bike", "price": 900}, [seller])) == []
+    brain.control.put("orders", {})
+    assert "המשקיע של ברכי" in brain.system_prompt(CFG, brain.control.orders())
 
 def test_bad_config_is_refused():
     for bad in ({"sell_item": ""}, {"min_price": 1000}, {"buy_max_price": None}):
