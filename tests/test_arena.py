@@ -198,3 +198,19 @@ def test_buy_target_switches_only_to_something_worth_more():
     brain.control.put("values", {"a2": 5, "a3": 8})
     assert brain.hottest(two)["id"] == "a3"                                            # clearly worth more: switch
     brain.control.put("target", None); brain.control.put("values", None)
+
+def test_value_is_money_plus_life_and_show_mode(monkeypatch):
+    """Value = money and value for life (LLM ratings as {"money","life"}); when nobody talks about us, show mode starts."""
+    import brain
+    brain.control.put("target", None); brain.control.put("values", None)
+    m = market({"item": "bike", "price": 900}, [{"item": "gold watch", "price": 700}, {"item": "a day of free time", "price": 300}])
+    plan = {"values": {"a2": {"money": 9, "life": 2}, "a3": {"money": 5, "life": 10}}, "moves": []}
+    monkeypatch.setattr(brain, "ask_llm", lambda s, u: plan)
+    mv = brain.decide(m)
+    assert brain.control.get("values") == {"a2": 5.5, "a3": 7.5} and next(x for x in mv if x["type"] == "buy")["to"] == "a3"
+    m.messages.extend({"agent": a, "text": f"n1, what a deal {i}", "kind": "say"} for i, a in enumerate(["a2", "a2", "a3", "a2"]))
+    assert brain.spotlight(m)["in_headlines"] is False and brain.spotlight(m)["star"] == "n1"
+    def boom(s, u): raise TimeoutError
+    monkeypatch.setattr(brain, "ask_llm", boom)
+    assert any(x["type"] == "say" and "to" not in x and any(t[:12] in x["text"] for t in brain.STUNTS) for x in brain.decide(m))
+    brain.control.put("target", None); brain.control.put("values", None)
