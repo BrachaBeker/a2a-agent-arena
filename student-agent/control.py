@@ -79,6 +79,13 @@ def mount(app, config):
             _health.update(t=time.time(), llm=ok)
         return {"agent": "up", "llm_provider": brain.provider(), "llm": _health["llm"], "llm_info": brain.LLM_INFO, "storage": "upstash" if persistent() else "memory"}
 
+    @app.get("/", response_class=HTMLResponse)
+    def home():
+        return f"""<!DOCTYPE html><html lang="he" dir="rtl"><head><meta charset="utf-8"><title>המשקיע של ברכי</title>
+<style>body{{font-family:Segoe UI,Arial;background:#0f1115;color:#e8eaf0;text-align:center;padding:60px}}h1{{color:#e8b84a}}a{{color:#e8b84a;font-size:20px;display:block;margin:14px}}</style></head>
+<body><h1>🔴 המשקיע של ברכי</h1><p>✅ הסוכן פעיל ומחכה לזירה. מוכר: {config['sell_item']}</p>
+<a href="/control">🎛️ חדר הפיקוד (צריך סיסמה)</a><a href="/health">🩺 בדיקת תקינות</a><a href="/.well-known/agent-card.json">🪪 כרטיס הסוכן</a></body></html>"""
+
     @app.get("/demo")
     def demo():
         """Public dry run (no secrets, nothing sent): what the brain would do in a sample market. Cached for 2 minutes."""

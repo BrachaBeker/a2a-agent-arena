@@ -149,6 +149,9 @@ def names(m): return {a["id"]: a["name"] for a in m.b["agents"]}
 
 def snapshot(m):
     """Save what the agent sees, for the owner's control page."""
+    if control.get("room") != m.b["room"]:                                     # a new discussion: forget the last one
+        for k in ("memory", "flags", "pending"): control.put(k, None)
+        control.put("room", m.b["room"]); control.log("plan", f"🆕 דיון חדש בזירה {m.b['room']}. מתחיל מאפס.")
     h = heat(m)
     control.put("market", {"round": m.round, "max_rounds": m.max_rounds, "my_price": m.mine["price"], "sold": m.sold, "bought": m.bought,
                            "best_bid": (m.mine.get("best_bid") or {}).get("price"),
