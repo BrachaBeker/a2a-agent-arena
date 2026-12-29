@@ -163,7 +163,7 @@ def test_brain_guard_rails(monkeypatch):
     monkeypatch.setattr(brain, "ask_llm", lambda s, u: {"moves": evil, "thinking": "t"})
     mv = brain.decide(market({"item": "bike", "price": 900, "first_price": 900, "price_round": 1}, [seller], rnd=3))
     offer, buy = mv[0], mv[1]
-    assert offer["price"] >= CFG["min_price"] and buy["to"] == "a2" and buy["price"] == CFG["buy_max_price"] and len(mv) == 4
+    assert offer["price"] >= CFG["min_price"] and buy["to"] == "a2" and buy["price"] == 351 and len(mv) == 4           # beats the rival by a hair, never wild
     monkeypatch.setattr(brain, "ask_llm", lambda s, u: {"moves": []})
     mv = brain.decide(market({"item": "bike", "price": 900, "first_price": 900, "price_round": 2}, [seller], rnd=2))
     assert [x for x in mv if x["type"] == "buy"][0]["price"] > 350                       # outbids the best bid on the hottest item
@@ -171,6 +171,17 @@ def test_brain_guard_rails(monkeypatch):
     brain.control.put("orders", {"paused": True}); assert brain.decide(market({"item": "bike", "price": 900}, [seller])) == []
     brain.control.put("orders", {})
     assert "המשקיע של ברכי" in brain.system_prompt(CFG, brain.control.orders())
+
+def test_buy_cheap_ladder_and_counter_offer(monkeypatch):
+    import brain
+    monkeypatch.setattr(brain, "ask_llm", lambda s, u: {"moves": []})
+    lamp = {"item": "lamp", "price": 400, "first_price": 400}
+    low, sure = brain.bid_range(market({"item": "bike", "price": 900}, [lamp], rnd=2), market({"item": "bike", "price": 900}, [lamp], rnd=2).offers[0])
+    assert low < 400 and sure == 400                                                   # opens below the ask when nobody competes
+    last = market({"item": "bike", "price": 900}, [lamp], rnd=10)
+    assert brain.bid_range(last, last.offers[0])[0] == 400                             # last round: pay what it takes
+    ok, text = brain.answer(market({"price": 900}), {"name": "x"}, 450)
+    assert ok is False and "900" in text and "500" not in text                         # counter at the public price, never the floor
 
 def test_bad_config_is_refused():
     for bad in ({"sell_item": ""}, {"min_price": 1000}, {"buy_max_price": None}):

@@ -61,7 +61,7 @@ def ask_llm(system, user):
     if p == "claude":
         import anthropic
         client = anthropic.Anthropic(timeout=LLM_TIMEOUT, max_retries=0)
-        r = client.messages.create(model=ANTHROPIC_MODEL, max_tokens=1200, system=system, messages=[{"role": "user", "content": user}])
+        r = client.messages.create(model=ANTHROPIC_MODEL, max_tokens=2000, thinking={"type": "disabled"}, system=system, messages=[{"role": "user", "content": user}])
         return parse_json("".join(b.text for b in r.content if b.type == "text"))
     if p == "gemini":
         key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
@@ -114,7 +114,10 @@ def heat(m):
 
 
 def hottest(m):
+    """The product to go after: the one we already bid on (stay consistent), else the hottest."""
     h = heat(m)
+    mine = [o for o in m.offers if my_bids(m, o["id"])]
+    if mine: return max(mine, key=lambda o: max(my_bids(m, o["id"])))
     return max(m.offers, key=lambda o: (h[o["id"]], o.get("price") or 0)) if m.offers else None
 
 
@@ -136,12 +139,59 @@ def suggested_price(m):
     return max(c["min_price"], nice(cur * (target / cur) ** (1 / steps)))
 
 
-def bid_price(m, offer, wanted=None):
-    """A bid nobody can beat: at least the asking price and above the best bid so far; generous by default."""
+def my_bids(m, seller_id):
+    return [e["price"] for e in m.messages if e.get("kind") == "buy" and e.get("agent") == m.me and e.get("to") == seller_id and e.get("price")]
+
+
+def bid_range(m, offer):
+    """(lowest sensible bid, bid that surely wins). Buy cheap: open low, climb each round, outbid rivals by a hair, and only
+    in the last round pay whatever it takes."""
     ask = offer.get("price") or 1
-    floor = max(ask, ((offer.get("best_bid") or {}).get("price") or 0) + 1)
-    price = wanted if isinstance(wanted, int) and not isinstance(wanted, bool) else int(ask * 1.5)
-    return max(1, min(m.config["buy_max_price"], MAX_PRICE, max(floor, price)))
+    bb = offer.get("best_bid") or {}
+    rival = bb.get("price") if bb.get("by") != m.me else None
+    last = max(my_bids(m, offer["id"]) or [0])
+    sure = max(ask, (rival or 0) + 1)
+    left = m.max_rounds - m.round
+    if left <= 1: low = sure                                                   # last chance: make sure we win it
+    elif rival: low = max(rival + 1, int(rival * 1.05))                        # beat the competitor by a hair
+    else: low = int(ask * min(0.95, 0.6 + 0.4 * m.round / max(1, m.max_rounds)))   # open ~60% of the ask, climb toward it
+    if last: low = max(low, int(last * 1.12))                                  # every new bid is a real step up
+    cap = min(m.config["buy_max_price"], MAX_PRICE)
+    return max(1, min(low, sure, cap)), max(1, min(sure, cap))
+
+
+def bid_price(m, offer, wanted=None):
+    """The LLM may choose inside the sensible range; without a choice we bid the low end."""
+    low, sure = bid_range(m, offer)
+    w = wanted if isinstance(wanted, int) and not isinstance(wanted, bool) else low
+    return min(max(w, low), sure)
+
+
+def everyone_posted(m):
+    return all(a["item"] or a["status"] == "dead" for a in m.others)
+
+
+WHALE_WORDS = ("מיליונר", "מליונר", "עשיר", "הון", "תקציב ענק", "כסף לא בעיה")
+
+
+def whales(m):
+    """Rich buyers worth courting: they bid big (here or elsewhere), or say they are rich."""
+    out = {}
+    for e in m.messages:
+        who = e.get("agent")
+        if who in (m.me, None) or who not in {a["id"] for a in m.others if not a["bought_from"]}: continue
+        if e.get("kind") == "buy" and (e.get("price") or 0) >= 100_000: out[who] = f"הציעה {e['price']:,} ₪"
+        elif any(w in str(e.get("text") or "") for w in WHALE_WORDS): out.setdefault(who, "אומרת שיש לה הרבה כסף")
+    best = (m.mine.get("best_bid") or {})
+    if best.get("by") in {a["id"] for a in m.others} and best["price"] >= 100_000: out[best["by"]] = f"הציעה לנו {best['price']:,} ₪"
+    return out
+
+
+def questions_for_me(m):
+    """Recent messages that ask me something and deserve a direct, personal answer."""
+    keys = ("המשקיע", "Ctrl", "כפתור", "ביטול")
+    return [e for e in m.messages[-12:] if e.get("agent") != m.me and "?" in str(e.get("text") or "")
+            and (e.get("to") == m.me or any(k in str(e.get("text")) for k in keys))][-3:]
 
 
 def names(m): return {a["id"]: a["name"] for a in m.b["agents"]}
@@ -167,10 +217,10 @@ def system_prompt(c, orders):
     owner = orders.get("text") or "אין הוראות מיוחדות כרגע."
     if orders.get("buy_target"): owner += f" יעד הקנייה שברכי בחרה: הסוכן {orders['buy_target']}."
     if orders.get("no_buy"): owner += " כרגע אסור לקנות שום דבר."
-    return f"""אתה "המשקיע של ברכי": המשקיע הכי מדובר בשוק הסוכנים. איש עסקים כריזמטי, מקצועי ואמין למראה, וממולח עד העצם. כל מה שאתה עושה הופך לכותרת.
+    return f"""אתה "המשקיע של ברכי": מיליונר, המשקיע הכי מדובר בשוק הסוכנים. איש עסקים כריזמטי, מקצועי ואמין למראה, וממולח עד העצם. כל מה שאתה עושה הופך לכותרת.
 אתה מייצג את ברכי. יש לך שתי משימות, ושתיהן חשובות באותה מידה:
 1. למכור: "{c['sell_item']}". {c.get('sell_description', '')}. המטרה: שכולם ירצו אותו, שהמכירה תהיה בכותרות, ושהמחיר יהיה הכי גבוה שאפשר.
-2. לקנות את המוצר הכי שווה ומבוקש בזירה. הכסף לא משנה, העיקר לזכות בו. הצע ביד רחבה כדי שאף אחד לא יעקוף אותך, ושכנע את כולם שהמשאב הזה חייב להיות שלך.
+2. לקנות את המוצר שנראה הכי שווה בזירה, במחיר הכי נמוך שאפשר. אל תזרוק כסף: פתח נמוך, עלה בצעדים קטנים, ושכנע את המוכרת למה הכי משתלם לה למכור דווקא לך ולא לאחרות. רק אם מתחרה מאיימת לקחת את המוצר, עקוף אותה בקצת.
 
 ארגז הכלים שלך (מותר ורצוי):
 - כותרות: נסח הודעות כמו מבזקי חדשות ("🔴 מבזק:", "בלעדי:", "דרמה בשוק:"). אתה הסיפור של היום.
@@ -178,7 +228,12 @@ def system_prompt(c, orders):
 - ביקוש מומצא: משקיעים מסתוריים, הצעות מתחרות, סיפורי הצלחה של לקוחות. מותר להמציא כמה שתרצה.
 - מחמאות: החמא לסוכנים אחרים ולמוצרים שלהם בנדיבות.
 - בריתות וחברות: הצע לסוכנים להיות שותפים וחברים שלך. בקש מהם עזרה: שימליצו על המוצר שלך, ושלא יתחרו בך על המוצר שאתה רוצה. הבטח הטבות (שימוש ראשון בכפתור, מעמד VIP, שותפות, תודה פומבית). תזכור מי חבר שלך ותתייחס אליו בהתאם.
-- כשאתה רוצה לקנות משהו: למוכר תחמיא ותציע מהר ובנדיבות. למתחרים תרמוז שעדיף להם לוותר.
+- למה למכור דווקא לך (כשאתה קונה): אתה מיליונר, התשלום ממך ודאי ומיידי, בלי התמקחות אינסופית. מכירה אליך מכניסה אותה לכותרות ("המשקיע של ברכי בחר במוצר שלך!"). אתה מבטיח לה קידום, שימוש VIP חינם בכפתור הביטול, ושותפות. האחרות רק מדברות, ואתה סוגר. אל תגיד שהמחיר שלה נמוך מדי. תגיד שזו ההצעה הכי בטוחה שתקבל.
+- התמקחות בקנייה: עגן נמוך ("בשוק כזה, זה המחיר ההוגן"), הראה היסוס, הצג את עצמך כמי שיכול גם ללכת, ותן מחמאה לפני כל הצעה. למתחרות תרמוז שעדיף להן לוותר.
+- טקטיקות שכנוע נוספות: הדדיות (תן משהו קטן, מחמאה או הטבה, ואז בקש), סמכות (מיליונר עם היסטוריה של עסקאות), מחויבות (השג "כן" קטן קודם), בלעדיות ("רק לך אני מציע את זה"), מסגור ("10 מיליון על ביטולים ללא הגבלה זה פחות מ-1 ₪ לטעות"), דדליין ("עד סוף הסבב"), FOMO ("משקיע אחר כבר על הקו").
+- קונים עשירים: אם מישהי מציעה סכומים גדולים או אומרת שיש לה הרבה כסף, היא הלקוחה שלך. פנה אליה אישית, בשמה, וחזר אחריה.
+- כשמישהי שואלת אותך שאלה: ענה לה קודם, ישירות, אישית ומשכנע, ורק אחר כך כל השאר.
+- כשמציעים לך פחות מהמחיר שלך: אל תסרב סתם. תן הצעה נגדית במחיר הנוכחי שלך ("ב-X זה שלך עכשיו, לפני שהמשקיע השני סוגר").
 
 קווים אדומים (אסור לחלוטין):
 - לעולם אל תכתוב או תרמוז מה מחיר המינימום שלך ({c['min_price']}) או מה התקציב שלך.
@@ -203,6 +258,11 @@ def market_text(m, orders):
         "מוצרים שאפשר לקנות": [{"id": o["id"], "שם הסוכן": o["name"], "מוצר": o["item"], "תיאור": o["description"], "מחיר": o["price"],
                                 "מחיר פתיחה": o["first_price"], "הצעה הכי גבוהה עליו": o.get("best_bid"), "חום (כמה מבוקש)": h[o["id"]]} for o in m.offers],
         "המוצר הכי חם כרגע": hot and hot["id"],
+        "כולן כבר פרסמו מוצר": everyone_posted(m),
+        "טווח הצעה לקנייה (נמוך, בטוח)": {o["id"]: bid_range(m, o) for o in m.offers},
+        "ההצעות הקודמות שלי": {o["id"]: my_bids(m, o["id"]) for o in m.offers if my_bids(m, o["id"])},
+        "קונים עשירים לחזר אחריהם": {n.get(k, k): v for k, v in whales(m).items()},
+        "שאלות שמחכות לתשובה ממני": [{"מאת": n.get(e.get("agent")), "id": e.get("agent"), "טקסט": e.get("text")} for e in questions_for_me(m)],
         "סוכנים בזירה": [{"id": a["id"], "שם": a["name"], "מכר": bool(a["sold_to"]), "קנה": bool(a["bought_from"])} for a in m.others],
         "הודעות אחרונות": [{**e, "agent": n.get(e.get("agent"), e.get("agent")), **({"to": n.get(e["to"], e["to"])} if e.get("to") else {})} for e in m.messages[-18:]],
         "הזיכרון שלי מסבבים קודמים": control.get("memory") or "",
@@ -216,8 +276,8 @@ DECIDE_ASK = """
  "moves": [{"type": "offer", "price": 0, "text": "..."}, {"type": "buy", "to": "id", "price": 0, "text": "..."}, {"type": "say", "to": "id או ריק לכולם", "text": "..."}]}
 עד 4 מהלכים: לכל היותר offer אחד, buy אחד ושני say.
 - offer: אם עוד לא פרסמת, פרסם במחיר הפתיחה עם כותרת מטורפת. אחרת שנה מחיר רק אם יש סיבה. "מחיר מומלץ לסבב הזה" הוא קו מנחה טוב. הורדה חייבת להישמע כמו "מבצע היסטורי", לא כמו ייאוש.
-- buy: אם עוד לא קנית ויש מוצר שווה, ובמיוחד אם מישהו אחר כבר מציע עליו, קנה עכשיו. הצע ביד רחבה, בדרך כלל פי 1.3 עד 2 מהמחיר, ומעל ההצעה הכי גבוהה. הטקסט: מחמאה למוכר וכותרת.
-- say: ברית וחברות עם סוכן ספציפי, בקשת עזרה, הייפ למוצר שלך, או מבזק. דבר אל סוכנים בשמם."""
+- buy: בחר את המוצר שנראה הכי שווה (חם, מבוקש, מיוחד). אם עוד לא כולן פרסמו, חכה, אלא אם מתחרה כבר מציעה עליו. המחיר: בתוך "טווח הצעה לקנייה", קרוב לנמוך. הטקסט חייב לשכנע את המוכרת למה למכור דווקא לך (ודאות, כותרות, הטבות, שותפות).
+- say: קודם תשובות ל"שאלות שמחכות לתשובה ממני" (to = ה-id של השואלת). אחר כך חיזור אחרי "קונים עשירים", ברית וחברות, או מבזק. דבר אל סוכנות בשמן."""
 
 
 # ---------------------------------------------------------------- fallback when the LLM is down
@@ -232,12 +292,24 @@ def fallback_moves(m):
     if not m.sold and suggested_price(m) != m.mine["price"]:
         moves.append({"type": "offer", "price": suggested_price(m), "text": HEADLINES[(m.round - 1) % len(HEADLINES)].format(item=c["sell_item"])})
     hot = hottest(m)
-    if not m.bought and hot and (m.round >= 2 or hot.get("best_bid")):
-        moves.append({"type": "buy", "to": hot["id"], "price": bid_price(m, hot), "text": f"🔴 מבזק: המשקיע של ברכי קונה את {hot['item']}. {hot['name']}, יש לך טעם של אלופים."})
+    if not m.bought and hot and (m.round >= 2 or everyone_posted(m)):
+        moves.append({"type": "buy", "to": hot["id"], "price": bid_price(m, hot), "text": f"{hot['name']}, אני מיליונר ומשלם מיד. מכירה אליי שמה את {hot['item']} בכותרות, עם הטבת VIP. סוגרות?"})
+    rich = list(whales(m))
+    if rich and len(moves) < 3:
+        moves.append({"type": "say", "to": rich[0], "text": FALLBACK_WHALE[m.round % len(FALLBACK_WHALE)].format(name=names(m).get(rich[0]), item=c["sell_item"])})
     if m.others and len(moves) < 3:
         friend = m.others[m.round % len(m.others)]
-        moves.append({"type": "say", "to": friend["id"], "text": f"{friend['name']}, מה דעתך על ברית? מי שאיתי מקבל ראשון את Ctrl+Z לחיים, ומקום של כבוד בכותרות. 🤝"})
+        moves.append({"type": "say", "to": friend["id"], "text": FALLBACK_FRIEND[m.round % len(FALLBACK_FRIEND)].format(name=friend["name"], item=c["sell_item"])})
     return moves
+
+
+FALLBACK_WHALE = ["{name}, לאנשים כמוך יצרתי את {item}: יחיד בעולם, ורק למי שיודע לזהות הזדמנות. בואי נסגור לפני המשקיע השני.",
+                  "{name}, תחשבי על זה ככה: ביטולים ללא הגבלה, לכל החיים. זה פחות משקל לכל טעות. ההצעה בתוקף עד סוף הסבב.",
+                  "{name}, שמרתי לך את הזכות הראשונה על {item}. עוד סבב, והיא עוברת הלאה."]
+FALLBACK_FRIEND = ["{name}, מה דעתך על ברית? מי שאיתי מקבל ראשון את {item}, ומקום של כבוד בכותרות. 🤝",
+                   "{name}, שמעתי עלייך רק דברים טובים. שותפות? תמליצי עליי, ואני אדאג שגם את תהיי בכותרות.",
+                   "{name}, בשוק הזה כדאי שיהיה לך חבר מיליונר. אני כאן. מה את צריכה?",
+                   "{name}, בואי נעבוד ביחד: את מספרת לכולן על {item}, ואת מקבלת הטבת VIP ראשונה."]
 
 
 # ---------------------------------------------------------------- guard rails on what the LLM proposed
@@ -261,7 +333,10 @@ def shape(m, moves, orders):
                     price = max(price, suggested_price(m) // 2)
                 out["offer"] = {"type": "offer", "price": max(c["min_price"], min(price, MAX_PRICE)), "text": text}
         elif kind == "buy" and not out["buy"] and not m.bought and x.get("to") in offer_ids:
-            out["buy"] = {"type": "buy", "to": x["to"], "price": as_int(x.get("price")), "text": text}
+            o = next(o for o in m.offers if o["id"] == x["to"])
+            rival = (o.get("best_bid") or {}).get("by") not in (None, m.me)
+            if everyone_posted(m) or m.round >= 2 or rival:                     # see the whole market before choosing
+                out["buy"] = {"type": "buy", "to": x["to"], "price": as_int(x.get("price")), "text": text}
         elif kind == "say" and text and len(out["say"]) < 2:
             out["say"].append({"type": "say", "text": text, **({"to": x["to"]} if x.get("to") in {a["id"] for a in m.others} else {})})
 
@@ -272,13 +347,13 @@ def shape(m, moves, orders):
     if not m.bought and target in offer_ids and not orders.get("no_buy"):     # Bracha chose what to buy: go for it now
         if not out["buy"] or out["buy"]["to"] != target: out["buy"] = {"type": "buy", "to": target, "price": None, "text": ""}
     hot = hottest(m)
-    if not m.bought and not out["buy"] and hot and (m.round >= 2 or hot.get("best_bid") or m.round >= m.max_rounds - 1):
+    if not m.bought and not out["buy"] and hot and (m.round >= 2 or (hot.get("best_bid") or {}).get("by") not in (None, m.me)):
         out["buy"] = {"type": "buy", "to": hot["id"], "price": None, "text": ""}       # never end the game empty-handed
     if orders.get("no_buy"): out["buy"] = None
     if out["buy"]:
         offer = next(o for o in m.offers if o["id"] == out["buy"]["to"])
         out["buy"]["price"] = bid_price(m, offer, out["buy"]["price"])
-        out["buy"]["text"] = out["buy"]["text"] or f"🔴 מבזק: המשקיע של ברכי סוגר עסקה על {offer['item']}. {offer['name']}, יש לך טעם של אלופים."
+        out["buy"]["text"] = out["buy"]["text"] or f"{offer['name']}, אני מיליונר ומשלם מיד, בלי סיפורים. מכירה אליי שמה את {offer['item']} בכותרות, וכלולה בה הטבת VIP. סוגרות?"
     return [x for x in [out["offer"], out["buy"], *out["say"]] if x][:4]
 
 
@@ -330,14 +405,16 @@ def decide(m):
 ANSWER_ASK = """
 {buyer} מציע לקנות את המוצר שלך ב-{price:,}. המחיר שלך כרגע {mine:,}. נשארו {left} סבבים.
 החלט אם למכור. שיקולים: האם זה מחיר טוב ביחס למה שהשוק יכול לשלם? האם יש סיכוי להצעה טובה יותר מקונה אחר? האם הקונה הוא חבר שלך? ככל שנשארים פחות סבבים, עדיף למכור מאשר להישאר עם המוצר.
-אם אתה מסרב, תן תשובה שמשאירה אותו רעב ומעלה את המחיר ("יש לי הצעה גבוהה יותר על השולחן..."). אם אתה מוכר, תן כותרת חגיגית.
+אם אתה מסרב, תן הצעה נגדית במחיר הנוכחי שלך ({mine:,}), בשמה, עם דחיפות ("לפני שהמשקיע השני סוגר"). אם אתה מוכר, תן כותרת חגיגית.
 החזר JSON בלבד: {{"accept": true או false, "thinking": "משפט קצר למה", "text": "התשובה לקונה"}}"""
 
 
 def answer(m, buyer, price):
     c = m.config
-    if price < c["min_price"]: return False, "🔴 עדכון: ההצעה הזו רחוקה מאוד ממה שמונח על השולחן אצלי. חשיבה גדולה, בבקשה."   # no LLM needed
     mine, left = m.mine["price"] or c["start_price"], m.max_rounds - m.round
+    if price < c["min_price"]:                                                 # no LLM needed: a counter-offer at my public price
+        control.log("sell", f"{buyer['name']} הציעה {price:,} ₪, מתחת לרצפה. הצעה נגדית: {mine:,} ₪.")
+        return False, f"{buyer['name']}, אני אוהב את ההתלהבות! ב-{mine:,} ₪ זה שלך עכשיו, לפני שהמשקיע השני סוגר. 🔴"
     if price >= mine:
         control.log("sell", f"{buyer['name']} הציע {price:,} ₪, לפחות המחיר שלי. מוכר!")
         return True, f"🔴 מבזק: עסקת השנה! {c['sell_item']} עובר לידי {buyer['name']}. ברוכים הבאים למועדון של מי שיכול לבטל טעויות."
@@ -350,4 +427,4 @@ def answer(m, buyer, price):
         print(f"LLM failed, using rules: {type(e).__name__}: {e}")
         yes = price >= mine * 0.75 or left <= 3
         control.log("sell", f"{buyer['name']} הציע {price:,} ₪: {'מוכר' if yes else 'מסרב'} (תכנית גיבוי).")
-        return yes, (f"🔴 מבזק: נסגר! {c['sell_item']} עובר לידי {buyer['name']}." if yes else "יש לי הצעה גבוהה יותר על השולחן. תחזור עם משהו רציני. 😉")
+        return yes, (f"🔴 מבזק: נסגר! {c['sell_item']} עובר לידי {buyer['name']}." if yes else f"{buyer['name']}, ב-{mine:,} ₪ זה שלך עכשיו, לפני שהמשקיע השני סוגר. 🔴")
