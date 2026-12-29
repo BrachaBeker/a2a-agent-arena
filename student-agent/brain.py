@@ -414,7 +414,10 @@ def decide(m):
         if plan.get("memory"): control.put("memory", str(plan["memory"])[:400])
         if isinstance(plan.get("values"), dict):
             ok = {o["id"] for o in m.offers}
-            vals = {**(control.get("values") or {}), **{k: max(1, min(10, float(v))) for k, v in plan["values"].items() if k in ok and isinstance(v, (int, float))}}
+            def num(v):
+                try: return max(1.0, min(10.0, float(v)))                         # the LLM sometimes sends "8.5" as text
+                except (TypeError, ValueError): return None
+            vals = {**(control.get("values") or {}), **{k: num(v) for k, v in plan["values"].items() if k in ok and num(v) is not None}}
             control.put("values", vals)
         if isinstance(plan.get("opponents"), dict): control.put("beliefs", {str(k)[:40]: str(v)[:160] for k, v in list(plan["opponents"].items())[:8]})
         moves = plan.get("moves") or []
