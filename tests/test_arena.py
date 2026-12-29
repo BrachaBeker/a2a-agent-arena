@@ -186,3 +186,15 @@ def test_buy_cheap_ladder_and_counter_offer(monkeypatch):
 def test_bad_config_is_refused():
     for bad in ({"sell_item": ""}, {"min_price": 1000}, {"buy_max_price": None}):
         with pytest.raises(ValueError): market_agent.build_agent({**CFG, **bad}, "x", "t", rules, "")
+
+def test_buy_target_switches_only_to_something_worth_more():
+    import brain
+    brain.control.put("target", None); brain.control.put("values", {"a2": 5})
+    one = market({"item": "bike", "price": 900}, [{"item": "lamp", "price": 400}])
+    assert brain.hottest(one)["id"] == "a2"                                            # the first product becomes the target
+    brain.control.put("values", {"a2": 5, "a3": 5.4})
+    two = market({"item": "bike", "price": 900}, [{"item": "lamp", "price": 400}, {"item": "guitar", "price": 700}])
+    assert brain.hottest(two)["id"] == "a2"                                            # not clearly better: keep the target
+    brain.control.put("values", {"a2": 5, "a3": 8})
+    assert brain.hottest(two)["id"] == "a3"                                            # clearly worth more: switch
+    brain.control.put("target", None); brain.control.put("values", None)
