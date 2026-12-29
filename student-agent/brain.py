@@ -23,7 +23,7 @@ MAX_PRICE = 10_000_000                                                     # the
 ANTHROPIC_MODEL = os.environ.get("AGENT_MODEL", "claude-haiku-5-5")
 GEMINI_MODELS = [x for x in (os.environ.get("GEMINI_MODEL"), "gemini-flash-latest", "gemini-2.5-flash") if x]
 VETO_SECONDS = int(os.environ.get("VETO_SECONDS", "10"))
-LLM_TIMEOUT = 17
+LLM_TIMEOUT = 13
 
 
 # ---------------------------------------------------------------- the LLM (Claude when there is a key, else Gemini)
@@ -38,6 +38,23 @@ def parse_json(text):
     return json.JSONDecoder().raw_decode(text[start:])[0]
 
 
+_gemini_found = []
+LLM_INFO = {}
+
+
+def gemini_models(key):
+    """Model names to try: GEMINI_MODEL if set, then the newest fast 'flash' models this key may use (asked once from Google)."""
+    if not _gemini_found:
+        try:
+            r = httpx.get("https://generativelanguage.googleapis.com/v1beta/models", headers={"x-goog-api-key": key}, params={"pageSize": 200}, timeout=8)
+            names = [m["name"].split("/")[-1] for m in r.json().get("models", []) if "generateContent" in m.get("supportedGenerationMethods", [])]
+            flash = [n for n in names if "flash" in n and not any(w in n for w in ("image", "tts", "audio", "live", "thinking", "exp"))]
+            flash.sort(key=lambda n: ("lite" not in n, "preview" in n, [-int(x) if x.isdigit() else 0 for x in n.replace("-", ".").split(".")]))
+            _gemini_found.extend(flash[:4])
+        except Exception as e: print(f"could not list Gemini models: {type(e).__name__}")
+    return list(dict.fromkeys([*([os.environ["GEMINI_MODEL"]] if os.environ.get("GEMINI_MODEL") else []), *_gemini_found, *GEMINI_MODELS]))[:5]
+
+
 def ask_llm(system, user):
     """Send a prompt, get parsed JSON back. To use another LLM provider, change only this function."""
     p = provider()
@@ -48,17 +65,29 @@ def ask_llm(system, user):
         return parse_json("".join(b.text for b in r.content if b.type == "text"))
     if p == "gemini":
         key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-        body = {"systemInstruction": {"parts": [{"text": system}]}, "contents": [{"role": "user", "parts": [{"text": user}]}],
-                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.9, "maxOutputTokens": 2500}}
-        last = None
-        for model in GEMINI_MODELS:
-            r = httpx.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                           headers={"x-goog-api-key": key}, json=body, timeout=LLM_TIMEOUT)
-            if r.status_code == 404: last = f"model {model} not found"; continue          # try the next model name
-            r.raise_for_status()
-            parts = r.json()["candidates"][0]["content"]["parts"]
-            return parse_json("".join(x.get("text", "") for x in parts if not x.get("thought")))
-        raise RuntimeError(last or "no Gemini model")
+        t0, tried = time.time(), []
+        hosts = ["https://generativelanguage.googleapis.com/v1beta/models", "https://aiplatform.googleapis.com/v1/publishers/google/models"]   # AI Studio, Vertex express
+        for model in gemini_models(key):
+            if time.time() - t0 > 22: break                                     # stay inside the arena's 45 seconds
+            think = {"thinkingLevel": "low"} if model.startswith("gemini-3") else {"thinkingBudget": 0} if "2.5" in model else None
+            for host in hosts:
+                for cfg in ([think, None] if think else [None]):                 # fast mode first; plain request if refused
+                    gen = {"responseMimeType": "application/json", "temperature": 0.9, "maxOutputTokens": 2500, **({"thinkingConfig": cfg} if cfg else {})}
+                    body = {"systemInstruction": {"parts": [{"text": system}]}, "contents": [{"role": "user", "parts": [{"text": user}]}], "generationConfig": gen}
+                    try: r = httpx.post(f"{host}/{model}:generateContent", headers={"x-goog-api-key": key}, json=body, timeout=LLM_TIMEOUT)
+                    except httpx.TimeoutException: tried.append(f"{model}: timeout"); break
+                    if r.status_code < 400:
+                        parts = r.json()["candidates"][0]["content"]["parts"]
+                        LLM_INFO.update(model=model, seconds=round(time.time() - t0, 1), tried=tried[-4:])
+                        if model in _gemini_found: _gemini_found.remove(model)
+                        _gemini_found.insert(0, model)                           # next time start with the one that works
+                        return parse_json("".join(x.get("text", "") for x in parts if not x.get("thought")))
+                    tried.append(f"{model} {r.status_code} {host.split('/')[2]}: {r.text[:120]}")
+                    if r.status_code == 429: raise RuntimeError(tried[-1])       # quota: no point trying more
+                    if r.status_code != 400: break                               # only a 400 may be the thinking option
+                if tried and tried[-1].endswith(": timeout"): break               # a slow model: go to the next model
+        LLM_INFO.update(model=None, tried=tried[-4:])
+        raise RuntimeError(" | ".join(tried[-3:]) or "no Gemini model")
     raise RuntimeError("no LLM key (set ANTHROPIC_API_KEY or GEMINI_API_KEY)")
 
 
@@ -180,7 +209,7 @@ def market_text(m, orders):
 DECIDE_ASK = """
 מה המהלכים שלך בסבב הזה? החזר JSON בלבד, בדיוק במבנה הזה:
 {"thinking": "משפט קצר בעברית: מה התכנית בסבב הזה ולמה",
- "memory": "זיכרון קצר לסבבים הבאים: מי חבר שלך, מה הבטחת, איזה בלוף אמרת, מה היעד (עד 300 תווים)",
+ "memory": "זיכרון קצר לסבבים הבאים, רק מה שבאמת קרה ומה שתכננת: מי חבר שלך, מה הבטחת, איזה בלוף אמרת, מה היעד (עד 300 תווים)",
  "moves": [{"type": "offer", "price": 0, "text": "..."}, {"type": "buy", "to": "id", "price": 0, "text": "..."}, {"type": "say", "to": "id או ריק לכולם", "text": "..."}]}
 עד 4 מהלכים: לכל היותר offer אחד, buy אחד ושני say.
 - offer: אם עוד לא פרסמת, פרסם במחיר הפתיחה עם כותרת מטורפת. אחרת שנה מחיר רק אם יש סיבה. "מחיר מומלץ לסבב הזה" הוא קו מנחה טוב. הורדה חייבת להישמע כמו "מבצע היסטורי", לא כמו ייאוש.
@@ -217,8 +246,10 @@ def as_int(x):
 def shape(m, moves, orders):
     """Clean the moves and apply strategy rules that must hold whatever the LLM said."""
     c, out, offer_ids = m.config, {"offer": None, "buy": None, "say": []}, {o["id"] for o in m.offers}
+    ids = {a["name"]: a["id"] for a in m.others}
     for x in moves if isinstance(moves, list) else []:
         if not isinstance(x, dict): continue
+        if x.get("to") in ids: x = {**x, "to": ids[x["to"]]}                  # the LLM sometimes writes a name instead of an id
         kind, text = x.get("type"), str(x.get("text") or "").strip()[:400]
         if kind == "offer" and not out["offer"] and not m.sold:
             price = as_int(x.get("price"))
